@@ -1,0 +1,376 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Visual Verilog Builder - Advanced</title>
+  <script src="https://cdn.jsdelivr.net/npm/konva@9.2.0/konva.min.js"></script>
+  <style>
+    #container {
+      border: 1px solid black;
+      margin-top: 10px;
+      background: #fafafa;
+    }
+    button {
+      margin: 4px 6px;
+    }
+    #verilogOutput {
+      white-space: pre-wrap;
+      background: #eee;
+      padding: 10px;
+      max-height: 200px;
+      overflow: auto;
+      margin-top: 10px;
+      font-family: monospace;
+    }
+  </style>
+</head>
+<body>
+
+<h2>Visual Verilog Builder - Advanced</h2>
+
+<div>
+  <button onclick="addBlock('input')">Add Input</button>
+  <button onclick="addBlock('output')">Add Output</button>
+  <button onclick="addBlock('and')">Add AND</button>
+  <button onclick="addBlock('or')">Add OR</button>
+  <button onclick="addBlock('not')">Add NOT</button>
+  <button onclick="addBlock('dff')">Add D Flip-Flop</button>
+  <button onclick="addBlock('mux')">Add 2:1 MUX</button>
+  <button onclick="generateVerilog()">Generate Verilog</button>
+  <button onclick="downloadHtml()">Download HTML</button>
+  <span> (Select block/wire and press Delete to remove)</span>
+</div>
+
+<div id="container"></div>
+
+<h3>Generated Verilog:</h3>
+<pre id="verilogOutput"></pre>
+
+<script>
+  const stage = new Konva.Stage({
+    container: 'container',
+    width: 1000,
+    height: 600,
+  });
+  const layer = new Konva.Layer();
+  stage.add(layer);
+
+  let blockId = 1;
+  let selectedPin = null;
+  let wires = [];
+  let blocks = [];
+  let drawingWire = null;
+  let selectedShape = null;
+
+  // Helpers to create pins based on block type
+  const blockPinConfig = {
+    input: { inputs: [], outputs: [{x: 100, y:25}] },
+    output: { inputs: [{x: 0, y:25}], outputs: [] },
+    and: { inputs: [{x:0, y:15}, {x:0, y:35}], outputs: [{x:100, y:25}] },
+    or:  { inputs: [{x:0, y:15}, {x:0, y:35}], outputs: [{x:100, y:25}] },
+    not: { inputs: [{x:0, y:25}], outputs: [{x:100, y:25}] },
+    dff: { inputs: [{x:0, y:10}, {x:0, y:40}], outputs: [{x:100, y:25}] }, // clk and d inputs
+    mux: { inputs: [{x:0,y:10}, {x:0,y:25}, {x:0,y:40}], outputs: [{x:100,y:25}] }, // sel, in0, in1
+  };
+
+  function addBlock(type) {
+    const x = 50 + Math.random() * 800;
+    const y = 50 + Math.random() * 500;
+    const group = new Konva.Group({
+      x, y, draggable: true, id: `b${blockId++}`, name: type
+    });
+
+    const rect = new Konva.Rect({
+      width: 110, height: 50,
+      fill: '#e0e0e0',
+      stroke: 'black',
+      cornerRadius: 5,
+      shadowColor: 'black',
+      shadowBlur: 4,
+      shadowOffset: {x:2, y:2},
+      shadowOpacity: 0.2
+    });
+    const label = new Konva.Text({
+      text: type.toUpperCase(),
+      fontSize: 14,
+      width: 110,
+      align: 'center',
+      y: 15,
+      fontStyle: 'bold'
+    });
+
+    group.add(rect);
+    group.add(label);
+
+    // Create pins according to block type
+    const pins = [];
+    const config = blockPinConfig[type];
+    if (!config) return alert("Unknown block type: "+type);
+
+    config.inputs.forEach((pos,i) => {
+      const pin = createPin(group, pos.x, pos.y, 'input');
+      pins.push(pin);
+      group.add(pin);
+    });
+    config.outputs.forEach((pos,i) => {
+      const pin = createPin(group, pos.x, pos.y, 'output');
+      pins.push(pin);
+      group.add(pin);
+    });
+
+    layer.add(group);
+    layer.draw();
+
+    group.on('dragmove', () => wires.forEach(updateWire));
+    group.on('click', () => selectShape(group));
+    pins.forEach(pin => pin.on('click', () => handlePinClick(pin)));
+
+    blocks.push({id: group.id(), type, group, pins});
+  }
+
+  function createPin(group, x, y, pinType) {
+    const color = pinType==='input' ? 'blue' : 'red';
+    const pin = new Konva.Circle({
+      x, y, radius: 6, fill: color,
+      stroke: 'black', strokeWidth: 1,
+      name: pinType,
+      listening: true,
+      draggable: false,
+      id: group.id() + (pinType==='input' ? '_in_'+x+'_'+y : '_out_'+x+'_'+y)
+    });
+    pin.blockId = group.id();
+    pin.pinType = pinType;
+    return pin;
+  }
+
+  // Wire drawing state
+  function handlePinClick(pin) {
+    if (drawingWire) {
+      // Complete wire if valid connection output->input
+      if (pin.pinType === 'input' && drawingWire.from.pinType === 'output' && pin.blockId !== drawingWire.from.blockId) {
+        drawingWire.to = pin;
+        finalizeWire(drawingWire);
+        drawingWire = null;
+      }
+    } else {
+      // Start new wire
+      if (pin.pinType === 'output') {
+        const start = pin.getAbsolutePosition();
+        const line = new Konva.Line({
+          points: [start.x, start.y, start.x, start.y],
+          stroke: 'black',
+          strokeWidth: 2,
+          tension: 0,
+          lineCap: 'round',
+          lineJoin: 'round'
+        });
+        layer.add(line);
+        drawingWire = { from: pin, line };
+        layer.draw();
+      }
+    }
+  }
+
+  stage.on('contentMousemove', e => {
+    if (drawingWire) {
+      const pos = stage.getPointerPosition();
+      drawingWire.line.points([drawingWire.line.points()[0], drawingWire.line.points()[1], pos.x, pos.y]);
+      layer.batchDraw();
+    }
+  });
+
+  stage.on('contentMouseup', e => {
+    if (drawingWire) {
+      // Cancel wire if mouse up not on a pin
+      if (!drawingWire.to) {
+        drawingWire.line.destroy();
+        drawingWire = null;
+        layer.draw();
+      }
+    }
+  });
+
+  // Finalize wire and save connection
+  function finalizeWire(wire) {
+    wires.push(wire);
+    updateWire(wire);
+    wire.line.on('click', () => selectShape(wire.line));
+    layer.draw();
+  }
+
+  // Update wire position when connected blocks move
+  function updateWire(wire) {
+    const p1 = wire.from.getAbsolutePosition();
+    const p2 = wire.to.getAbsolutePosition();
+    wire.line.points([p1.x, p1.y, p2.x, p2.y]);
+    layer.batchDraw();
+  }
+
+  // Select block or wire
+  function selectShape(shape) {
+    if (selectedShape) {
+      if (selectedShape.stroke) selectedShape.stroke('black');
+      if (selectedShape.fill) selectedShape.fill('#e0e0e0');
+    }
+    selectedShape = shape;
+    if (shape.stroke) shape.stroke('green');
+    if (shape.fill) shape.fill('#ccf7cc');
+    layer.draw();
+  }
+
+  // Delete selected block or wire on Delete key press
+  window.addEventListener('keydown', e => {
+    if (e.key === 'Delete' && selectedShape) {
+      if (selectedShape instanceof Konva.Line) {
+        // Delete wire
+        const idx = wires.findIndex(w => w.line === selectedShape);
+        if (idx !== -1) {
+          wires[idx].line.destroy();
+          wires.splice(idx,1);
+        }
+      } else if (selectedShape instanceof Konva.Group) {
+        // Delete block and its wires
+        // Remove wires connected to block pins
+        wires = wires.filter(w => {
+          const keep = w.from.blockId !== selectedShape.id() && w.to.blockId !== selectedShape.id();
+          if (!keep) w.line.destroy();
+          return keep;
+        });
+        // Remove block
+        blocks = blocks.filter(b => b.id !== selectedShape.id());
+        selectedShape.destroy();
+      }
+      selectedShape = null;
+      layer.draw();
+    }
+  });
+
+  // Generate Verilog from blocks and wires
+  function generateVerilog() {
+    let code = `module my_circuit(\n`;
+    let decls = [];
+    let assigns = [];
+    let nets = [];
+    let inputNames = [], outputNames = [];
+    let signalMap = {};
+    let signalCounter = 1;
+
+    function getSignal(pin) {
+      const key = `${pin.blockId}_${pin.pinType}_${pin.id}`;
+      if (!signalMap[key]) {
+        signalMap[key] = `n${signalCounter++}`;
+      }
+      return signalMap[key];
+    }
+
+    // Map inputs and outputs to port names
+    blocks.forEach(block => {
+      if (block.type === 'input') {
+        const name = `in_${block.id}`;
+        outputNames.push(name);
+        signalMap[`${block.id}_output_${block.pins.find(p=>p.pinType==='output').id}`] = name;
+      } else if (block.type === 'output') {
+        const name = `out_${block.id}`;
+        inputNames.push(name);
+        signalMap[`${block.id}_input_${block.pins.find(p=>p.pinType==='input').id}`] = name;
+      }
+    });
+
+    // Assign signals from wires
+    wires.forEach(wire => {
+      const fromKey = `${wire.from.blockId}_output_${wire.from.id}`;
+      const toKey = `${wire.to.blockId}_input_${wire.to.id}`;
+      signalMap[toKey] = getSignal(wire.from);
+    });
+
+    // Build logic assigns
+    blocks.forEach(block => {
+      if (block.type === 'input' || block.type === 'output') return;
+
+      let inputPins = block.pins.filter(p => p.pinType === 'input');
+      let outputPin = block.pins.find(p => p.pinType === 'output');
+
+      let inputSignals = inputPins.map(pin => signalMap[`${pin.blockId}_input_${pin.id}`] || getSignal(pin));
+      let outputSignal = signalMap[`${outputPin.blockId}_output_${outputPin.id}`] || getSignal(outputPin);
+
+      nets.push(outputSignal);
+
+      switch (block.type) {
+        case 'not':
+          assigns.push(`  assign ${outputSignal} = ~${inputSignals[0]};`);
+          break;
+        case 'and':
+          assigns.push(`  assign ${outputSignal} = ${inputSignals[0]} & ${inputSignals[1]};`);
+          break;
+        case 'or':
+          assigns.push(`  assign ${outputSignal} = ${inputSignals[0]} | ${inputSignals[1]};`);
+          break;
+        case 'dff':
+          // dff has inputs: clk = inputPins[0], d = inputPins[1]
+          assigns.push(`  always_ff @(posedge ${inputSignals[0]}) begin`);
+          assigns.push(`    ${outputSignal} <= ${inputSignals[1]};`);
+          assigns.push(`  end`);
+          break;
+        case 'mux':
+          // mux inputs: sel=inputPins[0], in0=inputPins[1], in1=inputPins[2]
+          assigns.push(`  assign ${outputSignal} = ${inputSignals[0]} ? ${inputSignals[2]} : ${inputSignals[1]};`);
+          break;
+      }
+    });
+
+    if (inputNames.length) decls.push(`  input logic ${inputNames.join(', ')};`);
+    if (outputNames.length) decls.push(`  output logic ${outputNames.join(', ')};`);
+    if (nets.length) decls.push(`  logic ${nets.join(', ')};`);
+
+    code += decls.join('\n') + '\n\n';
+    code += assigns.join('\n') + '\n';
+    code += 'endmodule';
+
+    document.getElementById('verilogOutput').innerText = code;
+  }
+
+  // Download current editor as standalone HTML file (offline runnable)
+  function downloadHtml() {
+    const htmlContent = `
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Standalone Verilog Builder</title>
+  <style>
+    body { font-family: Arial; padding: 10px; }
+    pre { background: #eee; padding: 10px; white-space: pre-wrap; }
+  </style>
+</head>
+<body>
+  <h2>Generated Verilog Code</h2>
+  <pre>${document.getElementById('verilogOutput').innerText.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;")}</pre>
+</body>
+</html>`.trim();
+
+    const blob = new Blob([htmlContent], {type: 'text/html'});
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'verilog_code.html';
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => {
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    }, 100);
+  }
+
+  // Click on empty space deselects
+  stage.on('click', e => {
+    if (e.target === stage) {
+      if (selectedShape) {
+        if (selectedShape.stroke) selectedShape.stroke('black');
+        if (selectedShape.fill) selectedShape.fill('#e0e0e0');
+        selectedShape = null;
+        layer.draw();
+      }
+    }
+  });
+</script>
+
+</body>
+</html>
