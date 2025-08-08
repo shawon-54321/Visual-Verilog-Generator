@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html>
 <head>
-  <title>Visual Verilog Builder - Advanced</title>
+  <title>Visual Verilog Builder - Fixed</title>
   <script src="https://cdn.jsdelivr.net/npm/konva@9.2.0/konva.min.js"></script>
   <style>
     #container {
@@ -21,11 +21,32 @@
       margin-top: 10px;
       font-family: monospace;
     }
+    .rename-dialog {
+      position: fixed;
+      top: 50%;
+      left: 50%;
+      transform: translate(-50%, -50%);
+      background: white;
+      border: 2px solid #333;
+      padding: 20px;
+      border-radius: 8px;
+      box-shadow: 0 4px 8px rgba(0,0,0,0.3);
+      z-index: 1000;
+      display: none;
+    }
+    .rename-dialog input {
+      margin: 10px 0;
+      padding: 5px;
+      font-size: 14px;
+    }
+    .rename-dialog button {
+      margin: 5px;
+    }
   </style>
 </head>
 <body>
 
-<h2>Visual Verilog Builder - Advanced</h2>
+<h2>Visual Verilog Builder - Fixed</h2>
 
 <div>
   <button onclick="addBlock('input')">Add Input</button>
@@ -37,13 +58,23 @@
   <button onclick="addBlock('mux')">Add 2:1 MUX</button>
   <button onclick="generateVerilog()">Generate Verilog</button>
   <button onclick="downloadHtml()">Download HTML</button>
-  <span> (Select block/wire and press Delete to remove)</span>
+  <span> (Select block/wire and press Delete to remove, Double-click input/output to rename)</span>
 </div>
 
 <div id="container"></div>
 
 <h3>Generated Verilog:</h3>
 <pre id="verilogOutput"></pre>
+
+<!-- Rename Dialog -->
+<div id="renameDialog" class="rename-dialog">
+  <h3>Rename Signal</h3>
+  <label>Signal Name:</label><br>
+  <input type="text" id="renameInput" placeholder="Enter new name">
+  <br><br>
+  <button onclick="confirmRename()">OK</button>
+  <button onclick="cancelRename()">Cancel</button>
+</div>
 
 <script>
   const stage = new Konva.Stage({
@@ -60,21 +91,24 @@
   let blocks = [];
   let drawingWire = null;
   let selectedShape = null;
+  let renameTarget = null;
 
   // Helpers to create pins based on block type
   const blockPinConfig = {
-    input: { inputs: [], outputs: [{x: 100, y:25}] },
-    output: { inputs: [{x: 0, y:25}], outputs: [] },
-    and: { inputs: [{x:0, y:15}, {x:0, y:35}], outputs: [{x:100, y:25}] },
-    or:  { inputs: [{x:0, y:15}, {x:0, y:35}], outputs: [{x:100, y:25}] },
-    not: { inputs: [{x:0, y:25}], outputs: [{x:100, y:25}] },
-    dff: { inputs: [{x:0, y:10}, {x:0, y:40}], outputs: [{x:100, y:25}] }, // clk and d inputs
-    mux: { inputs: [{x:0,y:10}, {x:0,y:25}, {x:0,y:40}], outputs: [{x:100,y:25}] }, // sel, in0, in1
+    input: { inputs: [], outputs: [{x: 100, y:25, label: 'out'}] },
+    output: { inputs: [{x: 0, y:25, label: 'in'}], outputs: [] },
+    and: { inputs: [{x:0, y:15, label: 'a'}, {x:0, y:35, label: 'b'}], outputs: [{x:100, y:25, label: 'out'}] },
+    or:  { inputs: [{x:0, y:15, label: 'a'}, {x:0, y:35, label: 'b'}], outputs: [{x:100, y:25, label: 'out'}] },
+    not: { inputs: [{x:0, y:25, label: 'in'}], outputs: [{x:100, y:25, label: 'out'}] },
+    dff: { inputs: [{x:0, y:10, label: 'clk'}, {x:0, y:25, label: 'd'}, {x:0, y:40, label: 'rst'}], outputs: [{x:100, y:25, label: 'q'}] },
+    mux: { inputs: [{x:0,y:10, label: 'sel'}, {x:0,y:25, label: 'in0'}, {x:0,y:40, label: 'in1'}], outputs: [{x:100,y:25, label: 'out'}] },
   };
 
   function addBlock(type) {
     const x = 50 + Math.random() * 800;
     const y = 50 + Math.random() * 500;
+    const blockName = type === 'input' ? 'input_signal' : type === 'output' ? 'output_signal' : null;
+    
     const group = new Konva.Group({
       x, y, draggable: true, id: `b${blockId++}`, name: type
     });
@@ -89,12 +123,18 @@
       shadowOffset: {x:2, y:2},
       shadowOpacity: 0.2
     });
+    
+    let displayText = type.toUpperCase();
+    if (blockName) {
+      displayText += `\n${blockName}`;
+    }
+    
     const label = new Konva.Text({
-      text: type.toUpperCase(),
-      fontSize: 14,
+      text: displayText,
+      fontSize: type === 'input' || type === 'output' ? 10 : 14,
       width: 110,
       align: 'center',
-      y: 15,
+      y: type === 'input' || type === 'output' ? 10 : 15,
       fontStyle: 'bold'
     });
 
@@ -107,14 +147,40 @@
     if (!config) return alert("Unknown block type: "+type);
 
     config.inputs.forEach((pos,i) => {
-      const pin = createPin(group, pos.x, pos.y, 'input');
+      const pin = createPin(group, pos.x, pos.y, 'input', pos.label);
       pins.push(pin);
       group.add(pin);
+      
+      // Add pin labels for DFF and MUX
+      if ((type === 'dff' || type === 'mux') && pos.label) {
+        const labelText = new Konva.Text({
+          x: pos.x + 10,
+          y: pos.y - 6,
+          text: pos.label,
+          fontSize: 10,
+          fill: 'black',
+          fontStyle: 'bold'
+        });
+        group.add(labelText);
+      }
     });
     config.outputs.forEach((pos,i) => {
-      const pin = createPin(group, pos.x, pos.y, 'output');
+      const pin = createPin(group, pos.x, pos.y, 'output', pos.label);
       pins.push(pin);
       group.add(pin);
+      
+      // Add pin labels for DFF and MUX outputs
+      if ((type === 'dff' || type === 'mux') && pos.label) {
+        const labelText = new Konva.Text({
+          x: pos.x - 15,
+          y: pos.y - 6,
+          text: pos.label,
+          fontSize: 10,
+          fill: 'black',
+          fontStyle: 'bold'
+        });
+        group.add(labelText);
+      }
     });
 
     layer.add(group);
@@ -122,12 +188,19 @@
 
     group.on('dragmove', () => wires.forEach(updateWire));
     group.on('click', () => selectShape(group));
+    
+    // Double-click to rename input/output blocks
+    if (type === 'input' || type === 'output') {
+      group.on('dblclick', () => showRenameDialog(group));
+    }
+    
     pins.forEach(pin => pin.on('click', () => handlePinClick(pin)));
 
-    blocks.push({id: group.id(), type, group, pins});
+    const blockData = {id: group.id(), type, group, pins, customName: blockName};
+    blocks.push(blockData);
   }
 
-  function createPin(group, x, y, pinType) {
+  function createPin(group, x, y, pinType, label) {
     const color = pinType==='input' ? 'blue' : 'red';
     const pin = new Konva.Circle({
       x, y, radius: 6, fill: color,
@@ -135,11 +208,48 @@
       name: pinType,
       listening: true,
       draggable: false,
-      id: group.id() + (pinType==='input' ? '_in_'+x+'_'+y : '_out_'+x+'_'+y)
+      id: group.id() + '_' + pinType + '_' + label
     });
     pin.blockId = group.id();
     pin.pinType = pinType;
+    pin.pinLabel = label;
     return pin;
+  }
+
+  function showRenameDialog(group) {
+    const block = blocks.find(b => b.id === group.id());
+    if (!block || (block.type !== 'input' && block.type !== 'output')) return;
+    
+    renameTarget = block;
+    document.getElementById('renameInput').value = block.customName || '';
+    document.getElementById('renameDialog').style.display = 'block';
+    document.getElementById('renameInput').focus();
+  }
+
+  function confirmRename() {
+    const newName = document.getElementById('renameInput').value.trim();
+    if (newName && renameTarget) {
+      renameTarget.customName = newName;
+      updateBlockLabel(renameTarget);
+    }
+    cancelRename();
+  }
+
+  function cancelRename() {
+    document.getElementById('renameDialog').style.display = 'none';
+    renameTarget = null;
+  }
+
+  function updateBlockLabel(block) {
+    const label = block.group.findOne('Text');
+    if (label) {
+      let displayText = block.type.toUpperCase();
+      if (block.customName) {
+        displayText += `\n${block.customName}`;
+      }
+      label.text(displayText);
+      layer.draw();
+    }
   }
 
   // Wire drawing state
@@ -229,7 +339,6 @@
         }
       } else if (selectedShape instanceof Konva.Group) {
         // Delete block and its wires
-        // Remove wires connected to block pins
         wires = wires.filter(w => {
           const keep = w.from.blockId !== selectedShape.id() && w.to.blockId !== selectedShape.id();
           if (!keep) w.line.destroy();
@@ -241,6 +350,14 @@
       }
       selectedShape = null;
       layer.draw();
+    }
+    
+    // Handle Enter key in rename dialog
+    if (e.key === 'Enter' && document.getElementById('renameDialog').style.display === 'block') {
+      confirmRename();
+    }
+    if (e.key === 'Escape' && document.getElementById('renameDialog').style.display === 'block') {
+      cancelRename();
     }
   });
 
@@ -262,16 +379,18 @@
       return signalMap[key];
     }
 
-    // Map inputs and outputs to port names
+    // FIXED: Map inputs and outputs correctly
     blocks.forEach(block => {
       if (block.type === 'input') {
-        const name = `in_${block.id}`;
-        outputNames.push(name);
-        signalMap[`${block.id}_output_${block.pins.find(p=>p.pinType==='output').id}`] = name;
+        const name = block.customName || `input_${block.id}`;
+        inputNames.push(name);  // FIXED: Input blocks go to inputNames
+        const outputPin = block.pins.find(p => p.pinType === 'output');
+        signalMap[`${block.id}_output_${outputPin.id}`] = name;
       } else if (block.type === 'output') {
-        const name = `out_${block.id}`;
-        inputNames.push(name);
-        signalMap[`${block.id}_input_${block.pins.find(p=>p.pinType==='input').id}`] = name;
+        const name = block.customName || `output_${block.id}`;
+        outputNames.push(name);  // FIXED: Output blocks go to outputNames
+        const inputPin = block.pins.find(p => p.pinType === 'input');
+        signalMap[`${block.id}_input_${inputPin.id}`] = name;
       }
     });
 
@@ -279,7 +398,22 @@
     wires.forEach(wire => {
       const fromKey = `${wire.from.blockId}_output_${wire.from.id}`;
       const toKey = `${wire.to.blockId}_input_${wire.to.id}`;
-      signalMap[toKey] = getSignal(wire.from);
+      
+      // Get the source signal name
+      let fromSignal = signalMap[fromKey];
+      if (!fromSignal) {
+        // If source is not yet mapped, create a new signal
+        const sourceBlock = blocks.find(b => b.id === wire.from.blockId);
+        if (sourceBlock && sourceBlock.type === 'input') {
+          fromSignal = sourceBlock.customName || `input_${sourceBlock.id}`;
+        } else {
+          fromSignal = getSignal(wire.from);
+        }
+        signalMap[fromKey] = fromSignal;
+      }
+      
+      // Map the target to use the same signal
+      signalMap[toKey] = fromSignal;
     });
 
     // Build logic assigns
@@ -289,39 +423,78 @@
       let inputPins = block.pins.filter(p => p.pinType === 'input');
       let outputPin = block.pins.find(p => p.pinType === 'output');
 
-      let inputSignals = inputPins.map(pin => signalMap[`${pin.blockId}_input_${pin.id}`] || getSignal(pin));
-      let outputSignal = signalMap[`${outputPin.blockId}_output_${outputPin.id}`] || getSignal(outputPin);
+      // Sort input pins by their label to ensure consistent order
+      if (block.type === 'dff') {
+        inputPins.sort((a, b) => {
+          const order = ['clk', 'd', 'rst'];
+          return order.indexOf(a.pinLabel) - order.indexOf(b.pinLabel);
+        });
+      } else if (block.type === 'mux') {
+        inputPins.sort((a, b) => {
+          const order = ['sel', 'in0', 'in1'];
+          return order.indexOf(a.pinLabel) - order.indexOf(b.pinLabel);
+        });
+      }
 
-      nets.push(outputSignal);
+      let inputSignals = inputPins.map(pin => {
+        const key = `${pin.blockId}_input_${pin.id}`;
+        return signalMap[key] || getSignal(pin);
+      });
+      
+      let outputSignal = signalMap[`${outputPin.blockId}_output_${outputPin.id}`];
+      if (!outputSignal) {
+        outputSignal = getSignal(outputPin);
+        signalMap[`${outputPin.blockId}_output_${outputPin.id}`] = outputSignal;
+      }
+
+      // Only add to nets if it's not already an input/output port
+      if (!inputNames.includes(outputSignal) && !outputNames.includes(outputSignal)) {
+        nets.push(outputSignal);
+      }
 
       switch (block.type) {
         case 'not':
           assigns.push(`  assign ${outputSignal} = ~${inputSignals[0]};`);
           break;
         case 'and':
-          assigns.push(`  assign ${outputSignal} = ${inputSignals[0]} & ${inputSignals[1]};`);
+          assigns.push(`  assign ${outputSignal} = (${inputSignals[0]} & ${inputSignals[1]});`);
           break;
         case 'or':
-          assigns.push(`  assign ${outputSignal} = ${inputSignals[0]} | ${inputSignals[1]};`);
+          assigns.push(`  assign ${outputSignal} = (${inputSignals[0]} | ${inputSignals[1]});`);
           break;
         case 'dff':
-          // dff has inputs: clk = inputPins[0], d = inputPins[1]
-          assigns.push(`  always_ff @(posedge ${inputSignals[0]}) begin`);
-          assigns.push(`    ${outputSignal} <= ${inputSignals[1]};`);
+          // DFF with proper pin mapping: clk=0, d=1, rst=2
+          const clkSignal = inputSignals[0]; // clk pin (first after sorting)
+          const dSignal = inputSignals[1];   // d pin (second after sorting)
+          const rstSignal = inputSignals[2]; // rst pin (third after sorting)
+          
+          assigns.push(`  always_ff @(posedge ${clkSignal} or negedge ${rstSignal}) begin`);
+          assigns.push(`    if (~${rstSignal})`);
+          assigns.push(`      ${outputSignal} <= 1'b0;`);
+          assigns.push(`    else`);
+          assigns.push(`      ${outputSignal} <= ${dSignal};`);
           assigns.push(`  end`);
           break;
         case 'mux':
-          // mux inputs: sel=inputPins[0], in0=inputPins[1], in1=inputPins[2]
+          // mux inputs after sorting: sel=0, in0=1, in1=2
           assigns.push(`  assign ${outputSignal} = ${inputSignals[0]} ? ${inputSignals[2]} : ${inputSignals[1]};`);
           break;
       }
     });
 
-    if (inputNames.length) decls.push(`  input logic ${inputNames.join(', ')};`);
-    if (outputNames.length) decls.push(`  output logic ${outputNames.join(', ')};`);
-    if (nets.length) decls.push(`  logic ${nets.join(', ')};`);
+    // Build port list - one per line
+    const allPorts = [];
+    inputNames.forEach(name => allPorts.push(`input logic ${name}`));
+    outputNames.forEach(name => allPorts.push(`output logic ${name}`));
+    
+    if (allPorts.length > 0) {
+      code = `module my_circuit(\n  ${allPorts.join(',\n  ')}\n);\n\n`;
+    } else {
+      code = `module my_circuit();\n\n`;
+    }
 
-    code += decls.join('\n') + '\n\n';
+    if (nets.length) code += `  logic ${[...new Set(nets)].join(', ')};\n\n`;
+    
     code += assigns.join('\n') + '\n';
     code += 'endmodule';
 

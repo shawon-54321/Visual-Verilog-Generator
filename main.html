@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Visual Verilog Generator</title>
+  <style>
+    body {
+      font-family: sans-serif;
+      margin: 0;
+      padding: 0;
+      overflow: hidden;
+    }
+    #toolbar {
+      background: #333;
+      color: white;
+      padding: 10px;
+    }
+    #toolbar button {
+      margin-right: 10px;
+    }
+    #canvas {
+      position: relative;
+      width: 100%;
+      height: calc(100vh - 80px);
+      background: #f0f0f0;
+      overflow: hidden;
+    }
+    .block {
+      position: absolute;
+      width: 80px;
+      padding: 5px;
+      background: white;
+      border: 2px solid #555;
+      border-radius: 5px;
+      cursor: move;
+      user-select: none;
+      text-align: center;
+    }
+    .label {
+      font-weight: bold;
+      cursor: text;
+    }
+    .pin {
+      width: 8px;
+      height: 8px;
+      background: #000;
+      border-radius: 50%;
+      position: absolute;
+    }
+    .pin.in { left: -10px; top: 50%; transform: translateY(-50%); }
+    .pin.out { right: -10px; top: 50%; transform: translateY(-50%); }
+    canvas {
+      position: absolute;
+      top: 0;
+      left: 0;
+      z-index: 0;
+    }
+    #verilogOutput {
+      white-space: pre;
+      padding: 10px;
+      background: #222;
+      color: #0f0;
+      font-family: monospace;
+      height: 120px;
+      overflow-y: auto;
+    }
+  </style>
+</head>
+<body>
+  <div id="toolbar">
+    <button onclick="createBlock('input', 50, 50)">Input</button>
+    <button onclick="createBlock('output', 150, 50)">Output</button>
+    <button onclick="createBlock('and', 250, 50)">AND</button>
+    <button onclick="createBlock('or', 350, 50)">OR</button>
+    <button onclick="createBlock('not', 450, 50)">NOT</button>
+    <button onclick="createBlock('dff', 550, 50)">DFF</button>
+    <button onclick="createBlock('mux', 650, 50)">MUX</button>
+    <button onclick="deleteSelected()">Delete</button>
+    <button onclick="generateVerilog()">Generate Verilog</button>
+  </div>
+  <div id="canvas">
+    <canvas id="wireCanvas" width="3000" height="2000"></canvas>
+  </div>
+  <div id="verilogOutput"></div>
+
+  <script>
+    const canvas = document.getElementById("canvas");
+    const ctx = document.getElementById("wireCanvas").getContext("2d");
+    let blocks = [];
+    let wires = [];
+    let draggingBlock = null;
+    let offsetX, offsetY;
+    let selected = null;
+    let currentWire = null;
+
+    canvas.addEventListener('mousedown', (e) => {
+      if (e.target.classList.contains("pin")) {
+        currentWire = { from: e.target, to: null };
+      } else {
+        selected = e.target.closest(".block");
+        if (selected) {
+          draggingBlock = selected;
+          offsetX = e.offsetX - draggingBlock.offsetLeft;
+          offsetY = e.offsetY - draggingBlock.offsetTop;
+        }
+      }
+    });
+
+    canvas.addEventListener('mousemove', (e) => {
+      if (draggingBlock) {
+        draggingBlock.style.left = (e.offsetX - offsetX) + 'px';
+        draggingBlock.style.top = (e.offsetY - offsetY) + 'px';
+        drawWires();
+      }
+    });
+
+    canvas.addEventListener('mouseup', (e) => {
+      if (currentWire) {
+        const toPin = e.target;
+        if (toPin.classList.contains("pin")) {
+          currentWire.to = toPin;
+          wires.push(currentWire);
+        }
+        currentWire = null;
+        drawWires();
+      }
+      draggingBlock = null;
+    });
+
+    function createBlock(type, x, y, name = '') {
+      const block = document.createElement("div");
+      block.className = "block";
+      block.style.left = x + "px";
+      block.style.top = y + "px";
+
+      const label = document.createElement("div");
+      label.className = "label";
+      label.innerText = name || getDefaultLabel(type);
+      block.appendChild(label);
+
+      // Make label editable on double-click
+      label.addEventListener('dblclick', (e) => {
+        e.stopPropagation();
+        label.contentEditable = true;
+        label.focus();
+      });
+      label.addEventListener('blur', () => {
+        label.contentEditable = false;
+      });
+      label.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          label.blur();
+        }
+      });
+
+      // Add pins
+      const inputPins = document.createElement("div");
+      inputPins.className = "pin in";
+      block.appendChild(inputPins);
+
+      const outputPins = document.createElement("div");
+      outputPins.className = "pin out";
+      block.appendChild(outputPins);
+
+      block.setAttribute("data-type", type);
+      canvas.appendChild(block);
+      blocks.push(block);
+    }
+
+    function drawWires() {
+      ctx.clearRect(0, 0, 3000, 2000);
+      for (const wire of wires) {
+        const from = wire.from.getBoundingClientRect();
+        const to = wire.to.getBoundingClientRect();
+        const canvasRect = canvas.getBoundingClientRect();
+        const x1 = from.left + from.width / 2 - canvasRect.left;
+        const y1 = from.top + from.height / 2 - canvasRect.top;
+        const x2 = to.left + to.width / 2 - canvasRect.left;
+        const y2 = to.top + to.height / 2 - canvasRect.top;
+
+        ctx.beginPath();
+        ctx.moveTo(x1, y1);
+        ctx.lineTo(x2, y2);
+        ctx.strokeStyle = "black";
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      }
+    }
+
+    function generateVerilog() {
+      let code = `module circuit(\n`;
+      let inputs = [];
+      let outputs = [];
+      blocks.forEach(block => {
+        const type = block.dataset.type;
+        const name = block.querySelector(".label").innerText.trim();
+        if (type === "input") inputs.push(name);
+        else if (type === "output") outputs.push(name);
+      });
+      code += `  input ${inputs.join(", ")},\n`;
+      code += `  output ${outputs.join(", ")}\n);\n`;
+
+      blocks.forEach(block => {
+        const type = block.dataset.type;
+        const name = block.querySelector(".label").innerText.trim();
+        if (["and", "or", "not"].includes(type)) {
+          const outWire = wires.find(w => w.from.parentElement === block);
+          const inWires = wires.filter(w => w.to.parentElement === block);
+          if (outWire && inWires.length >= (type === "not" ? 1 : 2)) {
+            const in1 = inWires[0].from.parentElement.querySelector(".label").innerText;
+            const in2 = type === "not" ? null : inWires[1].from.parentElement.querySelector(".label").innerText;
+            const out = outWire.to.parentElement.querySelector(".label").innerText;
+            if (type === "and") code += `  assign ${out} = ${in1} & ${in2};\n`;
+            if (type === "or") code += `  assign ${out} = ${in1} | ${in2};\n`;
+            if (type === "not") code += `  assign ${out} = ~${in1};\n`;
+          }
+        } else if (type === "dff") {
+          code += `  always @(posedge clk or posedge rst) begin\n`;
+          code += `    if (rst) ${name} <= 0;\n`;
+          code += `    else ${name} <= D;\n`;
+          code += `  end\n`;
+        } else if (type === "mux") {
+          code += `  assign ${name} = sel ? b : a;\n`;
+        }
+      });
+
+      code += "endmodule";
+      document.getElementById("verilogOutput").innerText = code;
+    }
+
+    function deleteSelected() {
+      if (selected && canvas.contains(selected)) {
+        wires = wires.filter(w => w.from.parentElement !== selected && w.to.parentElement !== selected);
+        canvas.removeChild(selected);
+        blocks = blocks.filter(b => b !== selected);
+        selected = null;
+        drawWires();
+      }
+    }
+
+    function getDefaultLabel(type) {
+      const counts = getDefaultLabel.counts || (getDefaultLabel.counts = {});
+      counts[type] = (counts[type] || 0) + 1;
+      return `${type}${counts[type]}`;
+    }
+  </script>
+</body>
+</html>
